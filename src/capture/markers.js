@@ -46,18 +46,43 @@ function eventPayload(op, args, images) {
       }
       return { kind: 'map-reset', maps };
     }
-    case 'ENTER':
-      command(op, args, 3);
-      return {
-        kind: 'phase-enter', tid: number(args[0], '线程号'),
-        phase: identifier(args[1], '业务阶段'), episode: identifier(args[2], '阶段实例'),
+    case 'ENTER': {
+      check(args.length === 3 || args.length === 4, 'ENTER 标记列数无效');
+      const [tid, phase, episode, request] = args;
+      const payload = {
+        kind: 'phase-enter', tid: number(tid, '线程号'),
+        phase: identifier(phase, '业务阶段'), episode: identifier(episode, '阶段实例'),
       };
-    case 'LEAVE':
-      command(op, args, 2);
-      return {
+      if (args.length === 4) {
+        payload.request = identifier(request, '业务请求');
+      }
+      return payload;
+    }
+    case 'LEAVE': {
+      check(args.length === 2 || args.length === 3, 'LEAVE 标记列数无效');
+      const payload = {
         kind: 'phase-leave', tid: number(args[0], '线程号'),
         episode: identifier(args[1], '阶段实例'),
       };
+      if (args.length === 3) {
+        payload.request = identifier(args[2], '业务请求');
+      }
+      return payload;
+    }
+    case 'HANDOFF': {
+      command(op, args, 7);
+      const [request, phase, fromEpisode, toEpisode, cause, fromProcess, toProcess] = args;
+      return {
+        kind: 'handoff',
+        request: identifier(request, '业务请求'),
+        phase: identifier(phase, '业务阶段'),
+        fromEpisode: identifier(fromEpisode, '交出阶段实例'),
+        toEpisode: identifier(toEpisode, '接入阶段实例'),
+        cause: identifier(cause, '交接原因'),
+        fromProcess: identifier(fromProcess, '交出进程角色'),
+        toProcess: identifier(toProcess, '接入进程角色'),
+      };
+    }
     case 'PROBE':
       command(op, args, 2);
       address(args[1], '探针地址');

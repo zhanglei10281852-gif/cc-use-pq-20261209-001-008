@@ -12,11 +12,14 @@ function targetKey({ role, symbol }) {
 }
 
 function stage(row) {
-  fields(row, ['process', 'phase', 'episodes', 'minimum', 'required', 'forbidden', 'context']);
+  fields(row, ['process', 'phase', 'episodes', 'minimum', 'required', 'forbidden', 'context'], ['transfer']);
   identifier(row.process, '进程角色');
   identifier(row.phase, '业务阶段');
   integer(row.episodes, '最低阶段数', 1, 10000);
   integer(row.minimum, '每次最低命中数', 1, 100000);
+  if (row.transfer !== undefined) {
+    check(typeof row.transfer === 'boolean', 'transfer 需要布尔值');
+  }
   const required = list(row.required, '预期路径', target, 128, 1);
   const forbidden = list(row.forbidden, '受限路径', target, 128);
   const context = list(row.context, '背景路径', target, 128);
@@ -24,16 +27,26 @@ function stage(row) {
   return row;
 }
 
+function topology(value) {
+  fields(value, ['primary', 'backup']);
+  identifier(value.primary, '主进程角色');
+  identifier(value.backup, '备进程角色');
+  check(value.primary !== value.backup, '主备进程角色不能相同');
+  return { primary: value.primary, backup: value.backup };
+}
+
 export class AuditPolicy {
   #stages;
   #digest;
   #id;
+  #topology;
 
   constructor(value) {
-    fields(value, ['id', 'stages']);
+    fields(value, ['id', 'stages'], ['topology']);
     this.#id = identifier(value.id, '审计规则编号');
     const stages = list(value.stages, '覆盖约定', stage, 128, 1);
     this.#stages = unique(stages, row => row.process + '/' + row.phase, '覆盖阶段');
+    this.#topology = value.topology === undefined ? null : topology(value.topology);
     this.#digest = sha256(canonical(value));
   }
 
@@ -43,6 +56,10 @@ export class AuditPolicy {
 
   stages() {
     return Array.from(this.#stages.values());
+  }
+
+  topologyRole() {
+    return this.#topology;
   }
 
   identity() {

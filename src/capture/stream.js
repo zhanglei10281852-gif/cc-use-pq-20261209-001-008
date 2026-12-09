@@ -75,14 +75,30 @@ function event(row, expectedSeq, previousNs) {
       fields(row, [...COMMON, 'maps']);
       return { ...common, maps: list(row.maps, '映射快照', mapping, 1024) };
     case 'phase-enter':
-      fields(row, [...COMMON, 'tid', 'phase', 'episode']);
+      fields(row, [...COMMON, 'tid', 'phase', 'episode'], ['request']);
       return {
         ...common, tid: threadId(row.tid),
         phase: identifier(row.phase, '业务阶段'), episode: identifier(row.episode, '阶段实例'),
+        ...(row.request === undefined ? {} : { request: identifier(row.request, '业务请求') }),
       };
     case 'phase-leave':
-      fields(row, [...COMMON, 'tid', 'episode']);
-      return { ...common, tid: threadId(row.tid), episode: identifier(row.episode, '阶段实例') };
+      fields(row, [...COMMON, 'tid', 'episode'], ['request']);
+      return {
+        ...common, tid: threadId(row.tid), episode: identifier(row.episode, '阶段实例'),
+        ...(row.request === undefined ? {} : { request: identifier(row.request, '业务请求') }),
+      };
+    case 'handoff':
+      fields(row, [...COMMON, 'request', 'phase', 'fromEpisode', 'toEpisode', 'cause', 'fromProcess', 'toProcess']);
+      return {
+        ...common,
+        request: identifier(row.request, '业务请求'),
+        phase: identifier(row.phase, '业务阶段'),
+        fromEpisode: identifier(row.fromEpisode, '交出阶段实例'),
+        toEpisode: identifier(row.toEpisode, '接入阶段实例'),
+        cause: identifier(row.cause, '交接原因'),
+        fromProcess: identifier(row.fromProcess, '交出进程角色'),
+        toProcess: identifier(row.toProcess, '接入进程角色'),
+      };
     case 'probe':
       fields(row, [...COMMON, 'tid', 'pc']);
       return { ...common, tid: threadId(row.tid), pc: address(row.pc, '探针地址') };

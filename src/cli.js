@@ -1,5 +1,5 @@
 import { assemble } from './capture/assemble.js';
-import { explain } from './dossier/explain.js';
+import { explain, explainRequest } from './dossier/explain.js';
 import { analyze } from './dossier/analyze.js';
 import { readReport, saveReport } from './dossier/archive.js';
 import { compareReports } from './dossier/compare.js';
@@ -9,6 +9,8 @@ const USAGE = [
   '密径 · 密码迁移离线取证',
   'node src/cli.js assemble <执行标记清单> <材料输出目录>',
   'node src/cli.js explain <演练清单> <归档目录> <演练编号> <首序号> [末序号]',
+  'node src/cli.js trace-request <演练清单> <归档目录> <演练编号> <业务请求编号>',
+  'node src/cli.js requests <归档目录> <演练编号>',
   'node src/cli.js analyze <演练清单> <归档目录>',
   'node src/cli.js show <归档目录> <演练编号>',
   'node src/cli.js compare <归档目录> <基准编号> <候选编号>',
@@ -25,6 +27,10 @@ async function execute([command, ...args]) {
     }
     return explain(manifest, await readReport(root, run), Number(first), Number(last));
   }
+  if (command === 'trace-request' && args.length === 4) {
+    const [manifest, root, run, request] = args;
+    return explainRequest(manifest, await readReport(root, run), request);
+  }
   if (command === 'analyze' && args.length === 2) {
     const report = await analyze(args[0]);
     const saved = await saveReport(args[1], report);
@@ -32,6 +38,15 @@ async function execute([command, ...args]) {
   }
   if (command === 'show' && args.length === 2) {
     return readReport(args[0], args[1]);
+  }
+  if (command === 'requests' && args.length === 2) {
+    const envelope = await readReport(args[0], args[1]);
+    return {
+      run: envelope.report.run,
+      reportDigest: envelope.digest,
+      handoffReview: envelope.report.handoffReview,
+      requests: envelope.report.requests,
+    };
   }
   if (command === 'compare' && args.length === 3) {
     const [before, after] = await Promise.all([readReport(args[0], args[1]), readReport(args[0], args[2])]);

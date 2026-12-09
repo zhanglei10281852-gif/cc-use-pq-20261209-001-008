@@ -1,5 +1,6 @@
 import { check, InputError } from '../contracts.js';
 import { mergeVerdicts } from './policy.js';
+import { RequestTracker } from './requests.js';
 
 const EVENTS_PER_EPISODE = 20;
 const KNOWN = new Set(['forbidden', 'required', 'context']);
@@ -14,17 +15,24 @@ class PhaseEvidence {
       phase: event.phase,
       episode: event.episode,
     };
+    this.requestId = event.request ?? null;
     this.firstSeq = event.seq;
     this.finalSeq = null;
     this.gaps = new Set();
     this.counts = new Map();
     this.support = new Map();
+    this.lateProbes = 0;
   }
 
-  mark(event, attribution, finding) {
+  #summary = null;
+
+  mark(event, attribution, finding, late = false) {
     this.counts.set(finding, (this.counts.get(finding) ?? 0) + 1);
     if (!KNOWN.has(finding)) {
       this.gaps.add(finding);
+    }
+    if (late) {
+      this.lateProbes += 1;
     }
     if (!this.support.has(finding)) {
       this.support.set(finding, []);
@@ -35,6 +43,7 @@ class PhaseEvidence {
         seq: event.seq,
         pc: event.pc.toString(16),
         ...attribution,
+        ...(late ? { late: true } : {}),
       });
     }
   }
@@ -47,6 +56,9 @@ class PhaseEvidence {
   }
 
   finish() {
+    if (this.#summary) {
+      return this.#summary;
+    }
     const required = this.counts.get('required') ?? 0;
     const forbidden = this.counts.get('forbidden') ?? 0;
     let verdict = 'pass';
@@ -60,15 +72,18 @@ class PhaseEvidence {
       verdict = 'violation';
       reasons.push('required-path-shortfall');
     }
-    return {
+    this.#summary = {
       ...this.identity,
+      request: this.requestId,
       firstSeq: this.firstSeq,
       finalSeq: this.finalSeq,
       verdict,
       reasons: reasons.sort(),
       counts: Object.fromEntries(this.counts),
       evidence: Object.fromEntries(this.support),
+      lateProbes: this.lateProbes,
     };
+    return this.#summary;
   }
 }
 
@@ -80,9 +95,11 @@ export class Coverage {
   #used = new Map();
   #unscoped = 0;
   #loss = 0;
+  #tracker;
 
   constructor(policy) {
     this.#policy = policy;
+    this.#tracker = new RequestTracker(policy.topologyRole());
     for (const stage of policy.stages()) {
       this.#stages.set(stage, []);
       this.#witnesses.set(stage, new Map());
@@ -112,6 +129,9 @@ export class Coverage {
       case 'phase-leave':
         this.leave(event, instance);
         break;
+      case 'handoff':
+        this.#tracker.handoff(event, instance);
+        break;
       case 'probe':
         return this.record(event, instance, attribution);
       case 'loss':
@@ -134,16 +154,21 @@ export class Coverage {
     used.add(event.episode);
     const rule = this.#policy.match(instance.role, event.phase);
     const evidence = rule ? new PhaseEvidence(rule, instance, event) : null;
-    open.set(event.tid, { episode: event.episode, evidence });
+    open.set(event.tid, { episode: event.episode, request: event.request ?? null, evidence });
     if (evidence) {
       this.#stages.get(rule).push(evidence);
     }
+    this.#tracker.enter({ seq: event.seq, instance, event, evidence });
   }
 
   leave(event, instance) {
     const open = this.#open.get(instance.key);
     const current = open.get(event.tid);
     check(current?.episode === event.episode, '找不到正在结束的阶段');
+    check(
+      event.request === undefined || current.request === null || event.request === current.request,
+      '阶段离开的业务请求与进入不一致',
+    );
     current.evidence?.close(null, event.seq);
     open.delete(event.tid);
   }
@@ -155,7 +180,8 @@ export class Coverage {
       return null;
     }
     const category = this.#policy.classify(evidence.contract, attribution);
-    evidence.mark(event, attribution, category);
+    const late = this.#tracker.noteProbe(event, evidence, category, attribution);
+    evidence.mark(event, attribution, category, late);
     const witnesses = this.#witnesses.get(evidence.contract);
     for (const symbol of attribution.symbols ?? []) {
       const { role } = attribution;
@@ -180,26 +206,36 @@ export class Coverage {
     for (const instance of openInstances) {
       this.closeInstance(instance, 'capture-ended-with-open-phase', null);
     }
+    const { requests, review } = this.#tracker.finish();
     const stages = [];
     for (const [contract, evidence] of this.#stages) {
       const episodes = evidence.map(item => item.finish());
       const observed = episodes.filter(item => item.finalSeq !== null && !item.reasons.includes('process-ended-with-open-phase')).length;
-      const minimum = observed >= contract.episodes ? 'pass' : 'incomplete';
+      const transferred = contract.transfer === true;
+      const active = !transferred || this.#tracker.hasTransferTarget(contract.process, contract.phase);
+      const minimum = !active ? 'pass' : observed >= contract.episodes ? 'pass' : 'incomplete';
       stages.push({
         process: contract.process,
         phase: contract.phase,
         minimumEpisodes: contract.episodes,
         observedEpisodes: observed,
+        applicability: transferred ? 'transferred' : 'mandatory',
+        active,
         verdict: mergeVerdicts([minimum, ...episodes.map(item => item.verdict)]),
         episodes,
         witnesses: Array.from(this.#witnesses.get(contract).values()),
       });
     }
     return {
-      verdict: mergeVerdicts(stages.map(stage => stage.verdict)),
+      verdict: mergeVerdicts([
+        mergeVerdicts(stages.map(stage => stage.verdict)),
+        mergeVerdicts(requests.map(request => request.verdict)),
+      ]),
       outsidePolicyProbes: this.#unscoped,
       lostRecords: this.#loss,
       stages,
+      requests,
+      handoffReview: review,
     };
   }
 }
